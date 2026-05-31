@@ -12,6 +12,8 @@ import loadImageDialogue
 import tifffile
 import skimage
 import ccModules2 as cc2
+import ccModIO
+import ccModROI
 
 """
 ImageView.py -  Widget for basic image dispay and analysis
@@ -166,8 +168,9 @@ class TimeSeriesView(QtWidgets.QWidget):
         #relay x y coordinates within image
         self.view.scene().sigMouseMoved.connect(self.mouseMoved)
         self.view.scene().sigMouseClicked.connect(self.mouseClicked)
-        #self.view.scene().mouseReleaseEvent(self.releaseEvent)
-        #self.view.scene().mouseReleaseEvent(self.mouseReleased)
+
+        self.view.scene().installEventFilter(self)
+
         #generate roi list
         self.croi = [] #holdes x,y,z points for roi
         self.ccroi = [] #hold pg roi for croi
@@ -232,8 +235,8 @@ class TimeSeriesView(QtWidgets.QWidget):
 
         self.timeLine.sigPositionChanged.connect(self.timeLineChanged)
         self.zLine.sigPositionChanged.connect(self.zLineChanged)
-        self.ui.saveROIBtn.clicked.connect(self.saveROI)
-        self.ui.loadBtn.clicked.connect(self.loadImageDialogue)
+        self.ui.saveROIBtn.clicked.connect(lambda: ccModROI.saveROI(self))
+        self.ui.loadBtn.clicked.connect(lambda: ccModIO.loadImageDialogueFunct(self))
         #self.ui.normBtn.toggled.connect(self.normToggled)
         self.ui.menuBtn.clicked.connect(self.menuClicked)
         self.ui.normDivideRadio.clicked.connect(self.normRadioChanged)
@@ -268,179 +271,6 @@ class TimeSeriesView(QtWidgets.QWidget):
         self.zLineChanged()
         #self.setDragDropMode(QAbstractItemView.InternalMove)
         
-    def importimage(self, imagefile):
-        
-        #output1 = (output1 - output1.min()) / output1.max()
-        #output1 [output1 > 1] =1
-        #return skimage.img_as_ubyte(tifffile.imread(imagefile))
-        
-        #print('isfile?', os.path.isfile(str(imagefile)))
-        #print(imagefile)
-        return np.squeeze(tifffile.imread(str(imagefile)))
-        
-        #self.roiClicked() ## initialize roi plot to correct shape / visibility
-    def loadImageDialogue(self):
-        fileName = QtWidgets.QFileDialog.getOpenFileName(self, 'Open Image File', directory = self.placeHolderPath)
-        #fileName = QtGui.QFileDialog.getOpenFileName(self, 'Open Image File', directory = self.placeHolderPath)
-        #print('****************************checkingfilename')
-        #print(type(fileName))
-        #print(fileName)
-        #these if are necessary because the QtGui.QFileDialog.getOpenFileName from Qt4 produces a different output than QT5
-        if isinstance(fileName, tuple):
-            self.img_file = fileName[0]
-            self.loadImage(fileName[0])
-        else:
-            self.img_file = str(fileName)
-            self.loadImage(str(fileName))
-        
-        
-        
-    def loadTimeSeries(self, folder1):
-        files, index = self.getFileContString(folder1, '.tif')
-        img1 = self.importimage(os.path.join(folder1, files[0]))
-        imgStack = np.zeros([len(files), img1.shape[0], img1.shape[1], img1.shape[2]], dtype = np.uint8)
-        imgStack[0, :, :, :] = self.normalizeImage(img1)
-        for i, cfile in enumerate(files[1:].values):
-            imgStack[i+1, :, :, :] = self.normalizeImage(self.importimage(os.path.join(folder1, cfile)))
-        return imgStack
-    
-    def getFileContString(self, targetdir, string1):
-        filelist=self.getFileList(targetdir)
-        if len(filelist) > 0:
-            indx=filelist['file'].str.contains(string1)
-            filenames=filelist['file'][indx]
-            indx2=np.where(indx)
-        else:
-            filenames = filelist['file']
-            indx2 = ([],)
-        return filenames, indx2
-            
-    def getFileList(self, targetdir):
-        #get the list of files in the targetdir 
-        list1 = os.listdir(targetdir)
-        filelist=[]
-        dirlist=[]
-        for int in list1:
-            fulldir = targetdir + "/" + int
-            #print fulldir
-            if os.path.isfile(fulldir):
-                dirlist.append(fulldir)
-                filelist.append(int)
-            
-        full_list=pd.DataFrame({'file': filelist, 'path': dirlist})        
-        #full_list.to_csv(outputdir + '\\Folderlist.csv')
-        return full_list
-    
-    def normalizeImageIntensity(self, image):
-        image = image-np.min(image)
-        return image / np.max(image) * np.iinfo(image.dtype).max
-        
-    def loadImage(self, pathfile):
-        if hasattr(self, 'fileROI'):
-            #print("Saving previous roi before loading has started")
-            self.saveROI()
-        #print('loadimagestarted-3-----------------------------------------------------------------')
-        #print(pathfile)
-        if self.image_file_list == None:
-            self.placeHolderPath, filename = os.path.split(str(pathfile))
-        else:
-            #change next placeholder to next image in the file list
-            index = [i for i, file1 in enumerate(self.image_file_list) if file1 == pathfile]
-            if index[0] + 1 <= len(self.image_file_list):
-                self.placeHolderPath = self.image_file_list[index[0]+1]
-            else:
-                self.placeHolderPath, filename = os.path.split(str(pathfile))
-            #saving a file containing list of remaining images to scoreROIlist
-            frame = pd.read_excel(self.output_file, index_col=0)
-            index = [i for i, file1 in enumerate(frame['Image_File'].values) if file1 == pathfile]
-            frame = frame.drop(frame.index[index[0]])
-            frame.to_excel(self.output_file)
-        path1, filename1 = os.path.split(str(pathfile))
-        lb = loadImageDialogue.ImageChoice(workingdirectory = path1, filename=filename1)
-        returnCode=lb.exec_()
-        value = lb.GetValue()
-        self.currentRowSelectedinTable = None
-        
-        channels = self.channelsToAdd(value) #which channels will include image data
-        if not '.hdf5' in pathfile:
-            #load first image
-            image = cc2.load_tif(pathfile)
-            if value.loadtimeseries !=2:
-                
-                imgRGB = np.zeros([1, image.shape[0], image.shape[1], image.shape[2], 3], dtype=image.dtype)
-                
-                for cc in channels:
-                    imgRGB[0,:,:,:, cc] = image
-            else:
-                files, index = self.getFileContString(self.placeHolderPath, '.tif')
-                imgRGB = np.zeros([len(files), image.shape[0], image.shape[1], image.shape[2], 3], dtype=image.dtype)
-                #filename = r'C:\Users\Surf32\Desktop\ResearchDSKTOP\DataJ\A\A30_FastROI\SampleDataComplete\testArray.npy'
-                #imgRGB = np.memmap(filename, mode = 'w+', shape = (len(files), image.shape[0], image.shape[1], image.shape[2], 3), dtype=image.dtype)
-                for cc in channels:
-                    imgRGB[0, :, :, :, cc] = image
-                for i, cfile in enumerate(files[1:].values):
-                    image = self.importimage(os.path.join(self.placeHolderPath, cfile))
-                    for cc in channels:
-                        imgRGB[i+1, :, :, :, cc] = image
-            imgRGB = np.rollaxis(imgRGB, 3, 2)
-        elif 'hdf5' in pathfile:
-            imgRGB_file = tables.open_file(pathfile, mode='r')
-            #pdb.set_trace()
-            if imgRGB_file.__contains__('/minmax'):
-                self.minmax = imgRGB_file.root.minmax[:]
-            imgRGB = imgRGB_file.root.data
-            size1 = imgRGB.shape[0]
-            for dim in imgRGB.shape[1:]:
-                size1 = size1 * dim
-            if size1 < 350*512*512:
-                #print('Loading HDF5 file into memory')
-                imgRGB = imgRGB[:]
-            else:
-                imgRGB.size =size1 
-        
-        #add secondary image to all times in the empty rgb channels
-        if value.pathToSecondaryImage != None:
-            imgRGB = self.normalizeImageIntensity(imgRGB)
-            #print('loading secondary image',value.pathToSecondaryImage )
-            image = self.importimage( value.pathToSecondaryImage)
-            image = np.rollaxis(image, 2, 1)
-            image = self.normalizeImageIntensity(image)
-            channels2 = np.setdiff1d([0,1,2], channels)
-            for ch in channels2:
-                for time in range(imgRGB.shape[0]):
-                    imgRGB[time, :, :, :, ch] = image
-        
-        #load mask data if it exists
-        self.fileROI = value.pathToMaskFile
-        #populate self.aroi pandas data frame
-        #pdb.set_trace()
-        if os.path.isfile(self.fileROI):
-            #pdb.set_trace()
-            #pdb.set_trace()
-            self.aroi = pd.read_hdf(self.fileROI, 'roi')
-            #dropColumns = ['mask_index', 'image_shape', 'image_file']
-            #self.aroi = self.aroi.drop(dropColumns, axis=1)
-            #pdb.set_trace()
-            #print(self.aroi)
-        else:
-            self.aroi = pd.DataFrame(columns=self.aroicolumns)
-        
-        self.setImage(imgRGB,  axes = {'t': 0, 'z':1, 'x':3, 'y':2, 'c':4}, fileROI= self.fileROI)
-        self.change111.emit('RoiChanged')
-        
-        #print('Finished loadImage')
-        
-
-    def channelsToAdd(self, value):
-        channelsToAdd =[]
-        if value.r ==2:
-            channelsToAdd.append(0)
-        if value.g ==2:
-            channelsToAdd.append(1)
-        if value.b ==2:
-            channelsToAdd.append(2)
-        return channelsToAdd
-    
     def dragEnterEvent(self, event):
         event.accept()
         
@@ -453,45 +283,9 @@ class TimeSeriesView(QtWidgets.QWidget):
             elif os.path.isdir(path):
                 print('dir', path)
         self.img_file = str(path)
-        self.loadImage(path)
+        ccModIO.loadImage(self, path)
         
     
-    def saveROI(self):
-        #global imgStack2, roi, w1, folder
-        #print(imgStack.shape)
-
-
-        '''
-        csave = self.aroi.copy()
-        csave['mask_index'] = ''
-        for croi in self.aroi.index:
-            mask = np.zeros([self.image.shape[1], self.image.shape[3], self.image.shape[2]], dtype = np.bool) #believe I messed up x and y coordinates and now must reverse here to make compatible with later roi scripts
-            for layer in self.aroi['Z:XY'].loc[croi].keys():
-                if len(self.aroi['Z:XY'].loc[croi][layer]) == 1:
-                    mask[layer, int(np.rint(self.aroi['Z:XY'].loc[croi][layer][0][0])), int(np.rint(self.aroi['Z:XY'].loc[croi][layer][0][1]))] = 1
-                else:
-                    xy =  self.aroi['Z:XY'].loc[croi][layer]
-                    xy = np.vstack(xy)
-                    xx, yy = polygon(xy[:,0], xy[:,1])
-                    #print(mask.shape)
-                    #print(np.max(xx))
-                    #print(np.max(yy))
-                    mask[layer,  yy, xx] = 1
-            csave['mask_index'].loc[croi] = np.where(mask.flatten())
-            #get data for roi
-            #image3 = np.rollaxis(self.image[:, :, :, :, 1], 0, 4)
-            #image3 = image3.reshape((image3.shape[0] * image3.shape[1]  * image3.shape[2] , image3.shape[3] ))
-            #intensity_data[croi] = image3[ mask_index[croi]]
-        csave['image_shape'] = [self.image.shape]* len(self.aroi)
-        csave['image_file'] = self.img_file
-        #savedict1 = {'image_shape': self.image.shape, 'Z:XY' : self.aroi['Z:XY'].to_dict(), 'mask_index' : mask_index, 'intensity_data' : intensity_data, 'Color': self.aroi['Color'].to_dict(), 'Type': self.aroi['Type'].to_dict()}
-        #savedict1 = {'image_file': self.img_file, 'image_shape': self.image.shape, 'Z:XY' : self.aroi['Z:XY'].to_dict(), 'mask_index' : mask_index, 'Color': self.aroi['Color'].to_dict(), 'Type': self.aroi['Type'].to_dict()}
-        #np.save(self.fileROI, savedict1)
-        
-        csave.to_hdf(self.fileROI, 'roi')
-        '''
-        self.aroi.to_hdf(self.fileROI, 'roi')
-        
     def mouseMoved(self, pos):
         #print(evt[0])
         #print("Image position:", self.imageItem.mapFromScene(pos))
@@ -552,123 +346,21 @@ class TimeSeriesView(QtWidgets.QWidget):
                     if self.croi:
                         if len(self.croi) == 1:
                             self.croi = []
-            else:
+
+    def eventFilter(self, source, event):
+        if source is self.view.scene() and event.type() == QtCore.QEvent.GraphicsSceneMouseRelease:
+            if self.ui.radioAreaROI.isChecked():
                 if self.croi:
-                    #if self.ccroi:
-                    #    self.view.removeItem( self.ccroi) #remove the roi built has the mouse was dragged
-                    #generate a novel key for dictionary holding rois
-                    #testname = 0
-                    #while testname in self.aroi.keys():
-                    #    testname += 1
-                        
-                    #self.aroi[testname] = {self.currentLayer : self.croi}
                     if len(self.croi) > 1: # having problems with 1 pixel rois forming with pen and this will select against such roi
-                        self.createROI(pg.PolyLineROI(self.croi, closed= True), 'polyArea')
+                        ccModROI.createROI(self, pg.PolyLineROI(self.croi, closed= True), 'polyArea')
                     else:
                         if self.ccroi:
                             for cccroi in self.ccroi:
                                 self.view.removeItem(cccroi)
                                 self.croi = []
-                    #self.aaroi[testname] =pg.PolyLineROI(self.croi, closed= True)
-                    #self.view.addItem(self.aaroi[testname])  
-                    #self.croi = []
-                    #self.ccroi =[]
-                    #print('transfered current roi (croi) to list for all rois (aroi)')     
-                    
-    def createROI(self, newroi, type):
-        if self.ccroi:
-            #print('wwwwwwww')
-            #print(self.ccroi)
-            if isinstance(self.ccroi, list):
-                for cccroi in self.ccroi:
-                    self.view.removeItem( cccroi)
-            else:
-                self.view.removeItem(self.ccroi)
-        #aroi is the roi class
-        print('currentRowSelectedinTable', self.currentRowSelectedinTable)
-        if self.currentRowSelectedinTable == None:
-            '''
-            continue adding roi to selection or change roi if roi already chosen for current z-layer
-            '''
-            testname = 0
-            while testname in self.aroi.index:
-                testname += 1
-            #testname = str(testname)
-            #[Color', 'Type', 'Z:XY']
-            #following picks the roi name
-            #roi name is first roi in the pullDownMenu dictionary if self.aroi is empty
-            #roi name is the next roi in the pullDownMenu dictionary if more than one roi in self.aroi
-            #roi name is the last key in the pullDownMenu dictionary if the number of rows in self.aroi equals or more than the number of keys in the pullDownMenu
-            if len(self.aroi) == 0:
-                roiname =  list(self.pullDownMenu.keys())[0]
-            elif len(self.aroi) > 0 and not len(self.aroi) >= len(self.pullDownMenu):
-                index = [i for i, name in enumerate(self.pullDownMenu.keys()) if name == self.aroi['Name'].iloc[-1]] #find the last roi used
-                if len(index) > 0 : #test wheter name occured in pre-derived names for rois 
-                    if index[0]+1 <= len(self.pullDownMenu.keys())-1: #test whether index exceeds list of rois
-                        roiname = list(self.pullDownMenu.keys())[index[0]+1]
-                    else:
-                        roiname = list(self.pullDownMenu.keys())[index[0]]
-                else: #last roi was not in the pre-derived names for rois
-                    roiname = list(self.pullDownMenu.keys())[-1]
-            elif len(self.aroi) >= len(self.pullDownMenu):
-                roiname = list(self.pullDownMenu.keys())[-1]
-            add_dict = {'Name' : roiname,
-                        'Color' : self.pullDownMenu[roiname],
-                        'Z:XY'  : {self.currentLayer : self.croi},
-                        'Type' : type,
-                        'mask_index' : cc2.convertZXYtoMask({self.currentLayer : self.croi}, self.image.shape),
-                        'image_file' : self.img_file,
-                        'image_shape' : self.image.shape,
-                        }
-            self.aroi.loc[testname] = pd.Series(add_dict)
-            '''            
-            self.aroi.loc[testname] = ''
-            #print(self.aroi)
-            #print(testname)
-            #cc2.pyqt_set_trace()
-            self.aroi['Name'].loc[testname] = roiname
-            self.aroi['Color'].loc[testname] = self.pullDownMenu[roiname]
-            self.aroi['Z:XY'].loc[testname] = {self.currentLayer : self.croi}
-            self.aroi['Type'].loc[testname] = type
-            self.aroi['mask_index'].loc[testname] = cc2.convertZXYtoMask({self.currentLayer : self.croi}, self.image.shape)
-            self.aroi['image_file'].loc[testname] = self.img_file
-            self.aroi['image_shape'].loc[testname] = self.image.shape
-            
-            
-            #self.aroi.loc[testname] = [roiname, self.pullDownMenu[roiname], type, {self.currentLayer : self.croi}] 
-            '''
-        else:
-            #if roi already exists and was changed
-            testname = self.aroi.index[self.currentRowSelectedinTable]
-            currentroi = self.aroi['Z:XY'].loc[testname]
-            currentroi[self.currentLayer] = self.croi
-            self.aroi['mask_index'].loc[testname] = cc2.convertZXYtoMask(currentroi, self.image.shape)
-            
-        newroi.key = testname
-        newroi.sigRegionChanged.connect(self.updateRegion)
-        if testname in self.aaroi.keys():
-            self.view.removeItem( self.aaroi[testname]) 
-        self.aaroi[testname] = newroi
-        self.aaroi[testname].setPen(color=[i*255 for i in self.aroi['Color'].loc[testname]], width = 3)
-        self.view.addItem(self.aaroi[testname]) 
-        self.croi = []
-        self.ccroi =[]
-        #print('transfered current roi (croi) to list for all rois (aroi)')
-        self.change111.emit('RoiChanged')
-    
-    def updateRegion(self,roi):
-        #print('updateregion')
-        #print(roi)
-        
-        coord = roi.getLocalHandlePositions()
-        #reorganize the coordinates
-        
-        #the coord has both pyqt points and pyQT5 points
-        t = [[XY.x(), XY.y()] for N, XY in coord]
-        #old = self.aroi['Z:XY'].loc[roi.key][self.currentLayer] 
-        self.aroi['Z:XY'].loc[roi.key][self.currentLayer] = t
-        self.aroi['mask_index'].loc[roi.key] = cc2.convertZXYtoMask(self.aroi['Z:XY'].loc[roi.key], self.image.shape)
-        
+                    self.croi = []
+                    self.ccroi = []
+        return super(TimeSeriesView, self).eventFilter(source, event)
 
     def mouseClicked(self, pos):
         #print('mouseClicked')
@@ -689,8 +381,8 @@ class TimeSeriesView(QtWidgets.QWidget):
                     #    testname += 1
                     self.croi.append([mousePoint.x(), mousePoint.y()])            
                     #self.aroi[testname] = {self.currentLayer : [mousePoint.x(), mousePoint.y()]}
-                    self.createROI(pg.CircleROI(self.circlePosition([mousePoint.x(), mousePoint.y()]), [self.markerRadius,self.markerRadius], pen = (4,9)), 'singlepoint')
-                    #self.aaroi[testname] = pg.CircleROI(self.circlePosition([mousePoint.x(), mousePoint.y()]), [self.markerRadius,self.markerRadius], pen = (4,9))
+                    ccModROI.createROI(self, pg.CircleROI(ccModROI.circlePosition(self, [mousePoint.x(), mousePoint.y()]), [self.markerRadius,self.markerRadius], pen = (4,9)), 'singlepoint')
+                    #self.aaroi[testname] = pg.CircleROI(ccModROI.circlePosition(self, [mousePoint.x(), mousePoint.y()]), [self.markerRadius,self.markerRadius], pen = (4,9))
                     #self.view.addItem(self.aaroi[testname])  
                     
                 
@@ -706,7 +398,7 @@ class TimeSeriesView(QtWidgets.QWidget):
         
                     elif pos.button() == 2:
                         #print('finished polygon and adding to roi list')
-                        self.createROI(pg.PolyLineROI(self.croi, closed= True), 'polygon')
+                        ccModROI.createROI(self, pg.PolyLineROI(self.croi, closed= True), 'polygon')
                 
 
 
@@ -1368,7 +1060,7 @@ class TimeSeriesView(QtWidgets.QWidget):
             croi = self.aroi['Z:XY'].loc[ckey]
             if self.currentLayer in croi.keys():
                 if len(self.aroi['Z:XY'].loc[ckey][self.currentLayer]) == 1:
-                    self.aaroi[ckey] = pg.CircleROI(self.circlePosition(self.aroi['Z:XY'].loc[ckey][self.currentLayer][0]), [self.markerRadius, self.markerRadius])
+                    self.aaroi[ckey] = pg.CircleROI(ccModROI.circlePosition(self, self.aroi['Z:XY'].loc[ckey][self.currentLayer][0]), [self.markerRadius, self.markerRadius])
                 else:
                     self.aaroi[ckey] = pg.PolyLineROI(self.aroi['Z:XY'].loc[ckey][self.currentLayer], closed= True)
                 #set the current line color
@@ -1384,14 +1076,9 @@ class TimeSeriesView(QtWidgets.QWidget):
                 self.aaroi[ckey].key = ckey
                 #self.aaroi[ckey].roi = ckey
                 self.view.addItem(self.aaroi[ckey])  
-                self.aaroi[ckey].sigRegionChanged.connect(self.updateRegion)
+                self.aaroi[ckey].sigRegionChanged.connect(lambda roi: ccModROI.updateRegion(self, roi))
 
                 
-    def circlePosition(self, xy):
-        x= xy[0]-self.markerRadius/2
-        y=xy[1] - self.markerRadius/2
-        return [x, y]
-
     def updateImage(self, autoHistogramRange=True):
         ## Redraw image on screen
         if self.image is None:
